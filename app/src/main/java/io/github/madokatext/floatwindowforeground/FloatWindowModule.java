@@ -24,13 +24,50 @@ import io.github.libxposed.api.errors.XposedFrameworkError;
 
 public final class FloatWindowModule extends XposedModule {
     private static final String TAG = "FloatWindowForeground";
+    private static final String SYSTEM_UI = "com.android.systemui";
     private static final int DISPLAY_DEFAULT = 0;
     private static final int TRANSIT_TO_FLOAT_HANDLE = 16;
     private static final int TASK_FRAGMENT_VISIBLE = 0;
     private static volatile WindowHooks active;
+    private static volatile VpnTraffic vpnTraffic;
+    private final boolean systemUiProcess;
 
     public FloatWindowModule(XposedInterface base, ModuleLoadedParam param) {
         super(base, param);
+        systemUiProcess = SYSTEM_UI.equals(param.getProcessName());
+    }
+
+    @Override
+    public void onPackageLoaded(PackageLoadedParam param) {
+        if (Build.VERSION.SDK_INT != 35 || !systemUiProcess || !param.isFirstPackage()
+                || !SYSTEM_UI.equals(param.getPackageName()) || vpnTraffic != null) {
+            return;
+        }
+        try {
+            VpnTraffic traffic = new VpnTraffic(param.getClassLoader());
+            hook(traffic.getTotalByte, GetTotalByte.class);
+            vpnTraffic = traffic;
+            Log.i(TAG, "ColorOS status bar VPN traffic correction installed");
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError
+                 | XposedFrameworkError error) {
+            Log.w(TAG, "Status bar traffic correction is unavailable on this ROM", error);
+        }
+    }
+
+    @XposedHooker
+    public static final class GetTotalByte implements Hooker {
+        @AfterInvocation
+        public static void after(AfterHookCallback callback) {
+            VpnTraffic traffic = vpnTraffic;
+            if (traffic == null || callback.getThrowable() != null
+                    || !(callback.getResult() instanceof Long total) || total <= 0) {
+                return;
+            }
+            long corrected = traffic.excludeTunnels(callback.getThisObject(), total);
+            if (corrected != total) {
+                callback.setResult(corrected);
+            }
+        }
     }
 
     @Override
